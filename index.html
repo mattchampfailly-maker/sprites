@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Découpeur de sprites</title>
+<meta name="claude:search" content="Outil qui découpe une planche de sprites PNG (grille de colonnes et lignes, 4x4 par défaut) en images PNG transparentes séparées, prêtes à enregistrer. Conçu pour iPhone. Aussi appelé sprite sheet slicer, découpeur de planche, spritesheet splitter.">
+<style>
+:root{--bg:#f5f5f7;--fg:#1d1d1f;--ac:#3b5bdb;--card:#fff;--line:#d2d2d7;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161618;--fg:#f2f2f4;--card:#222226;--line:#3a3a40;--ac:#6f88ff}}
+:root[data-theme="dark"]{--bg:#161618;--fg:#f2f2f4;--card:#222226;--line:#3a3a40;--ac:#6f88ff}
+*{box-sizing:border-box}
+html,body{background:var(--bg)}
+body{margin:0;padding:16px;color:var(--fg);font:16px/1.4 -apple-system,system-ui,"Segoe UI",sans-serif}
+main{max-width:640px;margin:auto}
+h1{font-size:1.3rem;margin:0 0 4px}
+p.n{margin:0 0 12px;font-size:.9rem;opacity:.75}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+label.btn,button.b{background:var(--ac);color:#fff;border:0;border-radius:10px;padding:12px 16px;font:inherit;font-weight:600;cursor:pointer}
+button.b:disabled{opacity:.4}
+input[type=file]{display:none}
+input[type=number]{width:60px;padding:8px;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+input[type=text]{width:150px;padding:8px;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+#ex{font-size:.85rem;opacity:.75}
+#grid{display:grid;gap:6px;margin-top:12px}
+.cell{padding:0;background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/16px 16px;border-radius:8px;overflow:hidden;position:relative;aspect-ratio:1;border:1px solid var(--line);cursor:pointer}
+.cell img{width:100%;height:100%;object-fit:contain;display:block}
+.cell span{position:absolute;left:4px;bottom:4px;font-size:11px;background:#000a;color:#fff;border-radius:4px;padding:0 4px}
+#msg{font-size:.9rem;min-height:1.3em}
+</style>
+</head>
+<body>
+<main>
+<h1>Découpeur de sprites</h1>
+<p class="n">Choisis le PNG depuis l’app Fichiers (pas Photos) pour garder la transparence.</p>
+
+<div class="row">
+  <label class="btn">Choisir l’image<input id="f" type="file" accept="image/png"></label>
+  <label>Col. <input id="c" type="number" min="1" max="12" value="4"></label>
+  <label>Lig. <input id="r" type="number" min="1" max="12" value="4"></label>
+</div>
+<div class="row"><label>Nom <input id="p" type="text" value="sprite" autocapitalize="off" autocorrect="off" spellcheck="false"></label><span id="ex"></span></div>
+<div class="row"><label><input id="t" type="checkbox"> Rogner les marges transparentes</label></div>
+<div class="row"><label><input id="h" type="checkbox" checked> Effacer les 3 px du haut (trait parasite venant de la ligne du dessus)</label></div>
+<div class="row"><button id="all" class="b" disabled>Enregistrer tout</button></div>
+<div id="msg"></div>
+<div id="grid"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let img = null, blobs = [], dl = null;
+
+function prefix(){
+  const p = $("p").value.trim().replace(/[\\\/:*?"<>|\s]+/g, "_").replace(/^\.+/, "");
+  return p || "sprite";
+}
+function nameFor(k, total){
+  return prefix() + "_" + String(k+1).padStart(Math.max(2, String(total).length), "0") + ".png";
+}
+function getFiles(){
+  return blobs.map((b, k) => new File([b], nameFor(k, blobs.length), {type:"image/png"}));
+}
+function updateEx(){
+  const n = blobs.length || 16;
+  $("ex").textContent = nameFor(0, n) + " … " + nameFor(n-1, n);
+}
+
+try { window.claude && claude.use("downloads").then(d => { dl = d; }).catch(() => {}); } catch (e) {}
+
+function msg(t){ $("msg").textContent = t; }
+
+$("f").onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    const i = new Image();
+    i.onload = () => { img = i; build(); };
+    i.onerror = () => msg("Image illisible.");
+    i.src = rd.result;
+  };
+  rd.onerror = () => msg("Fichier illisible.");
+  rd.readAsDataURL(f);
+};
+["c","r","t","h"].forEach(id => $(id).onchange = () => img && build());
+$("p").oninput = updateEx;
+updateEx();
+
+function trimCanvas(c){
+  const w = c.width, h = c.height;
+  const d = c.getContext("2d", {willReadFrequently:true}).getImageData(0,0,w,h).data;
+  let x0=w, y0=h, x1=-1, y1=-1;
+  for (let y=0; y<h; y++) for (let x=0; x<w; x++){
+    if (d[(y*w+x)*4+3] > 8){
+      if (x<x0) x0=x; if (x>x1) x1=x;
+      if (y<y0) y0=y; if (y>y1) y1=y;
+    }
+  }
+  if (x1<0) return c;
+  const o = document.createElement("canvas");
+  o.width = x1-x0+1; o.height = y1-y0+1;
+  o.getContext("2d").drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+  return o;
+}
+
+async function saveOne(f){
+  if (!dl){ const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); await new Promise(r => setTimeout(r, 400)); return true; }
+  try { await dl.save({filename: f.name, data: f}); return true; }
+  catch (e){
+    if (e && e.code === "declined") return false;
+    if (e && e.code === "rate_limited"){
+      await new Promise(r => setTimeout(r, 1200));
+      try { await dl.save({filename: f.name, data: f}); return true; } catch (e2) {}
+    }
+    msg("Échec de l’enregistrement (" + ((e && e.code) || "erreur") + ").");
+    return false;
+  }
+}
+
+async function build(){
+  const cols = Math.max(1, +$("c").value || 4);
+  const rows = Math.max(1, +$("r").value || 4);
+  const trim = $("t").checked;
+  const cw = Math.floor(img.naturalWidth/cols), ch = Math.floor(img.naturalHeight/rows);
+  const g = $("grid");
+  g.innerHTML = "";
+  g.style.gridTemplateColumns = "repeat(" + cols + ",1fr)";
+  blobs = [];
+  $("all").disabled = true;
+  msg("Découpage…");
+  for (let k=0; k<cols*rows; k++){
+    const x = (k%cols)*cw, y = Math.floor(k/cols)*ch;
+    let c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    const cx = c.getContext("2d", {willReadFrequently:true});
+    cx.drawImage(img, x, y, cw, ch, 0, 0, cw, ch);
+    if ($("h").checked) cx.clearRect(0, 0, cw, 3);
+    if (trim) c = trimCanvas(c);
+    const blob = await new Promise(r => c.toBlob(r, "image/png"));
+    blobs.push(blob);
+    const cell = document.createElement("button");
+    cell.className = "cell";
+    cell.title = "Enregistrer le sprite " + (k+1);
+    const im = document.createElement("img");
+    im.alt = "Sprite " + (k+1);
+    im.src = c.toDataURL("image/png");
+    const sp = document.createElement("span");
+    sp.textContent = k+1;
+    cell.append(im, sp);
+    cell.onclick = async () => { const f = getFiles()[k]; if (await saveOne(f)) msg(f.name + " enregistré."); };
+    g.appendChild(cell);
+  }
+  $("all").disabled = false;
+  updateEx();
+  msg(blobs.length + " sprites prêts (" + cw + "x" + ch + " px avant rognage). Touche un sprite pour l’enregistrer seul.");
+}
+
+$("all").onclick = async () => {
+  const files = getFiles();
+  if (navigator.canShare && navigator.canShare({files})){
+    try { await navigator.share({files}); return; }
+    catch (e){ if (e.name === "AbortError") return; }
+  }
+  let n = 0;
+  for (const f of files){
+    msg("Enregistrement " + (n+1) + "/" + files.length + "…");
+    if (!(await saveOne(f))) return;
+    n++;
+  }
+  msg(n + " sprites enregistrés.");
+};
+</script>
+</body>
+</html>
